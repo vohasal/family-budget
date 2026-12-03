@@ -19,7 +19,7 @@ function parseNum(s) {
   const n = parseFloat(String(s).replace(/[\s  ]/g, '').replace(',', '.'));
   return Number.isFinite(n) ? n : 0;
 }
-const fmtInput = (n) => (n || n === 0) && n !== '' ? Number(n).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) : '';
+const fmtInput = (n, keepZero = false) => (n || (keepZero && n === 0)) ? Number(n).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) : '';
 
 /* ───────── state ───────── */
 let state = null;
@@ -133,6 +133,13 @@ function save() {
   store.timer = setTimeout(pushRemote, 700);
 }
 async function pushRemote() {
+  if (!store.loaded) {
+    // первая загрузка с сервера не удалась — сначала забираем серверные данные, чтобы не затереть их
+    store.pending = false;
+    const r = await pullRemote();
+    if (r === false) { store.pending = true; setSync('error'); store.timer = setTimeout(pushRemote, 5000); return; }
+    if (r === true) { renderView(); toast('Загружены данные с сервера'); return; }
+  }
   const updated_at = new Date().toISOString();
   const { error } = await store.client.from('budget').upsert({ id: 'main', data: state, updated_at, updated_by: store.clientId });
   if (error) { setSync('error', error.message); return; }
@@ -141,6 +148,7 @@ async function pushRemote() {
 async function pullRemote(silent = false) {
   const { data, error } = await store.client.from('budget').select('data, updated_at').eq('id', 'main').maybeSingle();
   if (error) { setSync('error', error.message); return false; }
+  store.loaded = true;
   if (!data) return null;
   if (!store.pending && data.updated_at !== store.lastRemote) {
     state = migrate(data.data); store.lastRemote = data.updated_at; saveLocal();
@@ -324,14 +332,14 @@ function viewMonth() {
       <input class="num" data-f="amount" inputmode="decimal" value="${fmtInput(i.amount)}" placeholder="0" aria-label="Сумма">
       ${curBtn(i.currency)}${delBtn}
     </div>`).join('');
-  const catOpts = (v) => state.categories.map((c) => `<option value="${c.id}" ${v === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const catOpts = (v) => (state.categories.some((c) => c.id === v) ? '' : '<option value="" selected>Без категории</option>') + state.categories.map((c) => `<option value="${c.id}" ${v === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const exp = m.expenses.map((e) => {
     const c = state.categories.find((x) => x.id === e.cat);
     return `<div class="row exp" data-list="expenses" data-id="${e.id}" style="--cat:${c?.color || '#5a6473'}">
       <input class="name" data-f="name" value="${esc(e.name)}" placeholder="Например, продукты" aria-label="Название">
       <select data-f="cat" aria-label="Категория">${catOpts(e.cat)}</select>
       <input class="num" data-f="plan" inputmode="decimal" value="${fmtInput(e.plan)}" placeholder="0" aria-label="План">
-      <input class="num fact" data-f="fact" inputmode="decimal" value="${e.fact != null ? fmtInput(e.fact) : ''}" placeholder="факт" aria-label="Факт">
+      <input class="num fact" data-f="fact" inputmode="decimal" value="${e.fact != null ? fmtInput(e.fact, true) : ''}" placeholder="факт" aria-label="Факт">
       ${curBtn(e.currency)}
       <button class="icon-btn" data-act="spread" title="Повторить в следующих месяцах года" aria-label="Повторить до конца года">⟳</button>
       ${delBtn}
@@ -514,7 +522,7 @@ document.addEventListener('change', (e) => {
   const { item, listName } = findItem(row); if (!item) return;
   if (NUM_FIELDS.includes(f)) {
     if (f === 'fact' && el.value.trim() === '') item.fact = null;
-    else { item[f] = parseNum(el.value); el.value = fmtInput(item[f]); }
+    else { item[f] = parseNum(el.value); el.value = fmtInput(item[f], f === 'fact'); }
   } else item[f] = el.value;
   if (f === 'cat') row.style.setProperty('--cat', state.categories.find((c) => c.id === el.value)?.color);
   save();

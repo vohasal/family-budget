@@ -32,3 +32,14 @@
 ```bash
 cd app && python3 -m http.server 8000
 ```
+
+## Тесты (Playwright, Python)
+
+```bash
+pip install playwright && playwright install chromium
+# локальный режим: копия app/ с пустым config.js на :8765
+mkdir -p /tmp/t && cp -r app/* /tmp/t && printf "export const SUPABASE_URL = '';\nexport const SUPABASE_ANON_KEY = '';\n" > /tmp/t/config.js
+(cd /tmp/t && python3 -m http.server 8765 &) ; (cd app && python3 -m http.server 8766 &)
+python3 tests/test_local.py   # функционал, мобилка + ПК
+python3 tests/test_cloud.py   # вход, синхронизация, сбой сети (Supabase подменяется)
+```
