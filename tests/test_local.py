@@ -4,6 +4,9 @@ L='http://localhost:8765/'
 results=[]
 def check(name, cond, info=''):
     results.append((name, bool(cond), info)); print(('PASS ' if cond else 'FAIL ')+name+(' | '+str(info) if info else ''))
+async def edit_month(pg, key):
+    await pg.click('[data-tab="year"]'); await pg.click(f'[data-goto="{key}"]'); await pg.click('[data-act="edit-month"]'); await pg.wait_for_timeout(100)
+NB=lambda t: t.replace('\u00a0',' ').replace('\u202f',' ')
 num=lambda s: int(re.sub(r'[^\d\-−]','',s).replace('−','-') or 0)
 
 async def main():
@@ -15,6 +18,44 @@ async def main():
       pg=await ctx.new_page(); errs=[]
       pg.on('pageerror',lambda e: errs.append(str(e))); pg.on('console',lambda m: errs.append(m.text) if m.type=='error' else None)
       await pg.goto(L); await pg.wait_for_timeout(800)
+      # ── Месяц: итоги ──
+      check('открывается месяц: январь 2027', 'Январь 2027' in await pg.locator('.month-head h1').inner_text())
+      check('бюджет января 19 млн', num(await pg.locator('.hero-num').inner_text())==19_000_000)
+      check('отложите 6 млн (32%)', '6 000 000' in NB(await pg.locator('.hero').inner_text()) and '32%' in await pg.locator('.hero').inner_text())
+      ml=NB(await pg.locator('.stack-legend').inner_text())
+      check('куда уйдут: обязательное 8, личное 5, откладываем 6', '8 млн' in ml and '5 млн' in ml and '6 млн' in ml, ml.replace('\n',' '))
+      check('нулевые статьи скрыты', 'На жизнь' not in ml)
+      # ── Личное ──
+      await pg.click('[data-tab="personal"]')
+      check('личное января 5 млн', num(await pg.locator('[data-pot]').input_value())==5_000_000)
+      pn=[NB(x) for x in await pg.locator('.person-num b').all_inner_texts()]
+      check('по 2,5 млн (доход не разделён)', pn==['2 500 000 сум','2 500 000 сум'], pn)
+      await pg.locator('.person').first.locator('[data-act="add"]').click()
+      r=pg.locator('.person').first.locator('.row.pi').last
+      await r.locator('[data-f="name"]').fill('Кроссовки'); await r.locator('[data-f="name"]').press('Tab')
+      await pg.locator('.person').first.locator('.row.pi [data-f="amount"]').fill('1 800 000'); await pg.keyboard.press('Tab'); await pg.wait_for_timeout(100)
+      pl=NB(await pg.locator('.person').first.locator('.person-left').inner_text())
+      check('Руслан: распланировано 1,8 млн, свободно 700 000', '700 000' in pl, pl)
+      check('название сохранилось после перерисовки', await pg.locator('.person').first.locator('[data-f="name"]').input_value()=='Кроссовки')
+      await pg.locator('.person').first.locator('[data-act="add"]').click()
+      r=pg.locator('.person').first.locator('.row.pi').last
+      await r.locator('[data-f="amount"]').fill('1000000'); await r.locator('[data-f="amount"]').press('Tab'); await pg.wait_for_timeout(100)
+      check('сверх лимита → предупреждение', 'больше лимита' in await pg.locator('.person').first.inner_text())
+      await pg.locator('.person').first.locator('.row.pi').last.locator('[data-act="del"]').click()
+      pt=pg.locator('[data-pot]'); await pt.fill('6000000'); await pt.press('Tab'); await pg.wait_for_timeout(100)
+      pn=[NB(x) for x in await pg.locator('.person-num b').all_inner_texts()]
+      check('личное 6 млн → по 3 млн', pn==['3 000 000 сум','3 000 000 сум'], pn)
+      await pg.click('[data-tab="month"]')
+      check('месяц предупреждает: больше дохода на 1 млн', 'больше дохода на 1 000 000' in NB(await pg.locator('.hero').inner_text()))
+      await pg.click('[data-tab="personal"]'); pt=pg.locator('[data-pot]'); await pt.fill('5000000'); await pt.press('Tab')
+      await pg.click('[data-pgoto="2027-04"]')
+      check('апрель: личное 0 по умолчанию', num(await pg.locator('[data-pot]').input_value() or '0')==0)
+      pt=pg.locator('[data-pot]'); await pt.fill('2000000'); await pt.press('Tab'); await pg.wait_for_timeout(100)
+      check('апрель: задали 2 млн на личное', num(await pg.locator('[data-pot]').input_value())==2_000_000)
+      pt=pg.locator('[data-pot]'); await pt.fill('0'); await pt.press('Tab')
+      await pg.click('[data-pgoto="2027-01"]')
+      # ── Год ──
+      await pg.click('[data-tab="year"]')
       check('обзор: за 2027 отложите 52 млн', num(await pg.locator('.hero-num').inner_text())==52_000_000)
       gl=await pg.locator('.ov-goal').all_inner_texts()
       check('Казахстан: успеваете в июле', 'Успеваете' in gl[1] and 'в июле 2027' in gl[1], gl[1][:90])
@@ -22,26 +63,22 @@ async def main():
       check('подсказка про октябрь/ноябрь (Китай)', 'Октябрь' in await pg.locator('.tips').inner_text() and 'Китай' in await pg.locator('.tips').inner_text())
       leg=await pg.locator('.stack-legend').inner_text()
       check('структура года: откладываем 21%', '21%' in leg, leg.replace('\n',' '))
-      pr=await pg.locator('.ledger.small tbody tr').first.inner_text()
-      check('личные в январе 2,5/2,5 (доход не разделён)', pr.count('2,5')==2, pr)
       await pg.locator('#growth rect[data-pt="6"]').hover(); await pg.wait_for_timeout(100)
       tip=await pg.locator('#growth .tip').inner_text()
       check('подсказка графика: июль, всего 32 млн', 'Июль' in tip and '32' in tip, tip.replace('\n',' '))
-      w=pg.locator('[data-whatif]'); await w.fill('1000000'); await w.press('Tab'); await pg.wait_for_timeout(100)
-      wt=(await pg.locator('.whatif').inner_text()).replace('\u00a0',' ').replace('\u202f',' ')
-      check('what-if: +1 млн/мес → меньше на 12 млн', '12 000 000' in wt and '40 000 000' in wt, wt.replace('\n',' ')[-140:])
-      await pg.click('[data-tab="plan"]'); await pg.click('[data-goto="2027-01"]'); await pg.wait_for_timeout(150)
-      check('из плана открылся январь 2027', 'Январь 2027' in await pg.locator('.month-head h1').inner_text())
+      check('таблица по месяцам в «Год»', await pg.locator('.ledger tbody tr').count()==12)
+      await pg.click('[data-goto="2027-01"]'); await pg.click('[data-act="edit-month"]'); await pg.wait_for_timeout(150)
+      check('из года → месяц → редактор', 'Январь 2027' in await pg.locator('.month-head h1').inner_text() and await pg.locator('#summary').count()==1)
       # шрифт полей >=16 на мобилке (иначе iOS зумит)
       if mob:
         sizes=await pg.eval_on_selector_all('#view input, #view select, #view textarea','els=>els.map(e=>parseFloat(getComputedStyle(e).fontSize))')
         check('все поля >=16px (без зума iOS)', min(sizes)>=16, min(sizes))
       # нет горизонтального скролла
-      for tab in ['overview','plan','goals','settings']:
+      for tab in ['month','year','personal','goals','settings']:
         await pg.click(f'[data-tab="{tab}"]'); await pg.wait_for_timeout(150)
         ow=await pg.evaluate('document.documentElement.scrollWidth - window.innerWidth')
         check(f'нет горизонтального скролла: {tab}', ow<=0, ow)
-      await pg.click('[data-tab="plan"]')
+      await pg.click('[data-tab="month"]'); await pg.click('[data-act="edit-month"]')
       # итоги
 
       check('остаток янв = 6 млн', num(await pg.locator('#summary .hl b').inner_text())==6_000_000)
@@ -112,7 +149,8 @@ async def main():
       await pg.click('[data-tab="goals"]')
       await pg.click('[data-act="add-goal"]')
       g=pg.locator('.goal').last
-      await g.locator('[data-f="name"]').fill('Подушка'); await g.locator('[data-f="name"]').press('Tab')
+      await g.locator('[data-f="name"]').fill('Подушка'); await g.locator('[data-f="name"]').press('Tab'); await pg.wait_for_timeout(100)
+      g=pg.locator('.goal').last
       await g.locator('[data-f="target"]').fill('10000000'); await g.locator('[data-f="target"]').press('Tab'); await pg.wait_for_timeout(150)
       g=pg.locator('.goal').last
       await g.locator('[data-f="initial"]').fill('2500000'); await g.locator('[data-f="initial"]').press('Tab'); await pg.wait_for_timeout(150)
@@ -120,17 +158,16 @@ async def main():
       check('цель: 25% на сегодня', '25%' in txt, txt[:120])
       check('имя цели сохранилось', await pg.locator('.goal').last.locator('[data-f="name"]').input_value()=='Подушка')
       # удаление цели удаляет её взносы
-      await pg.click('[data-tab="plan"]')  # январь 2028 со взносом в первую цель
-      await pg.click('[data-tab="goals"]')
+      await pg.locator('.goal').first.locator('summary').click()
       d=pg.locator('.goal').first.locator('[data-act="del"]'); await d.click(); await d.click(); await pg.wait_for_timeout(100)
       check('цель удалена', await pg.locator('.goal').count()==2)
-      await pg.click('[data-tab="plan"]')
+      await pg.click('[data-tab="month"]'); await pg.click('[data-act="edit-month"]')
       check('взносы удалённой цели убраны', await pg.locator('.row.sav').count()==0)
       # настройки: курс и показ в $
       await pg.click('[data-tab="settings"]')
       r=pg.locator('[data-set="rate"]'); await r.fill('13000'); await r.press('Tab')
       await pg.click('[data-act="display"][data-v="USD"]')
-      await pg.click('[data-tab="overview"]')
+      await pg.click('[data-tab="year"]')
       t=await pg.locator('.hero').inner_text()
       check('обзор в $', '$' in t and 'сум' not in t, t[:80])
       await pg.click('[data-tab="settings"]'); await pg.click('[data-act="display"][data-v="UZS"]')
@@ -141,7 +178,7 @@ async def main():
       check('категория добавлена', await pg.locator('.row.cat').count()==14)
       d=pg.locator('.row.cat').first.locator('[data-act="del"]'); await d.click(); await d.click()
       await pg.reload(); await pg.wait_for_timeout(700)
-      await pg.click('[data-tab="plan"]'); await pg.click('[data-goto="2027-01"]')
+      await edit_month(pg,'2027-01')
       # после перезагрузки: персистентность
       check('после перезагрузки данные на месте', 'Продукты' in await pg.locator('.row.exp [data-f="name"]').evaluate_all('e=>e.map(x=>x.value).join()'))
       sel=await pg.locator('.row.exp').first.locator('select').evaluate('s=>s.options[s.selectedIndex].text')
@@ -163,11 +200,9 @@ async def main():
       # сброс к примеру
       b2=pg.locator('[data-act="reset"]'); await b2.click(); await b2.click(); await pg.wait_for_timeout(200)
       t=await pg.locator('.hero').inner_text()
-      check('сброс → обзор 2027, 52 млн', '52' in t, t[:120])
+      check('сброс → год 2027, 52 млн', '52' in t, t[:120])
       # личное пропорционально доходу
-      await pg.click('[data-tab="plan"]')
-      if await pg.locator('[data-act="back-year"]').count(): await pg.click('[data-act="back-year"]')
-      await pg.click('[data-goto="2027-02"]')
+      await edit_month(pg,'2027-02')
       a=pg.locator('.row.inc [data-f="amount"]').first; await a.fill('12000000'); await a.press('Tab')
       await pg.locator('.row.inc select').first.select_option('r0')
       await pg.click('[data-act="add"][data-list="incomes"]')
@@ -179,8 +214,11 @@ async def main():
       await pg.click('[data-act="m-next"]'); await pg.click('[data-act="m-next"]')
       names=await pg.locator('.row.exp [data-f="name"]').evaluate_all('e=>e.map(x=>x.value)')
       check('апрель: «на жизнь (общие)» + «Личное: гулянки, одежда»', 'Деньги на жизнь (общие)' in names and 'Личное: гулянки, одежда' in names, names)
-      await pg.click('[data-act="back-year"]')
-      check('← весь год возвращает к таблице', await pg.locator('.ledger').count()==1)
+      await pg.click('[data-act="back-month"]')
+      check('«Готово» возвращает к итогам месяца', await pg.locator('.hero-num').count()==1 and await pg.locator('#summary').count()==0)
+      await pg.click('[data-tab="personal"]'); await pg.click('[data-pgoto="2027-02"]')
+      pn=[NB(x) for x in await pg.locator('.person-num b').all_inner_texts()]
+      check('вкладка «Личное»: 3 157 895 / 1 842 105 по доходу', pn==['3 157 895 сум','1 842 105 сум'], pn)
       # калькулятор цели
       await pg.click('[data-tab="goals"]')
       c=pg.locator('[data-calc]').first; await c.fill('5000000'); await c.press('Tab'); await pg.wait_for_timeout(100)
@@ -190,12 +228,10 @@ async def main():
       ct=(await pg.locator('.calc').first.inner_text()).replace('\u00a0',' ')
       check('калькулятор: 1 млн/мес → позже срока', 'позже срока' in ct, ct.replace('\n',' '))
       # XSS
-      await pg.click('[data-tab="plan"]')
-      if await pg.locator('[data-act="back-year"]').count(): await pg.click('[data-act="back-year"]')
-      await pg.click('[data-goto="2027-01"]'); await pg.click('[data-act="add"][data-list="expenses"]')
+      await edit_month(pg,'2027-01'); await pg.click('[data-act="add"][data-list="expenses"]')
       x=pg.locator('.row.exp').last.locator('[data-f="name"]'); await x.fill('<img src=x onerror=alert(1)>'); await x.press('Tab')
-      await pg.click('[data-act="m-next"]'); await pg.click('[data-act="m-prev"]')
-      check('HTML в названии экранируется', await pg.locator('#view img').count()==0)
+      await pg.click('[data-act="back-month"]')
+      check('HTML в названии экранируется', await pg.locator('#view img').count()==0 and '<img' in await pg.locator('#view').inner_text())
       # миграция старых данных (v1, как в облаке)
       old={'v':1,'settings':{'names':['Руслан','Она'],'rate':12500,'display':'UZS','lifeCat':'L','lifeSplit':{'r0':25,'r1':25,'both':50}},
            'categories':[{'id':'L','name':'Жизнь','color':'#2e7d4f'},{'id':'H','name':'Жильё','color':'#24388f'}],'goals':[],

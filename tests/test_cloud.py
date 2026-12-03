@@ -49,8 +49,8 @@ async def main():
     await login(pg,'bad')
     check('неверный пароль → понятная ошибка', 'Неверный email или пароль' in await pg.locator('#login').inner_text())
     await login(pg,'good')
-    check('после входа открыт обзор', await pg.locator('.hero').count()==1)
-    await pg.click('[data-tab="plan"]'); await pg.click('[data-goto="2027-01"]')
+    check('после входа открыт месяц', await pg.locator('.hero').count()==1)
+    await pg.click('[data-act="edit-month"]')
     check('пустой сервер → записан пример с листка', len(server['posts'])==1 and '2027-07' in server['posts'][0]['data']['months'])
     check('id = main, updated_by задан', server['posts'][0]['id']=='main' and server['posts'][0]['updated_by'])
     a=pg.locator('.row.inc [data-f="amount"]').first; await a.fill('25000000'); await a.press('Tab')
@@ -62,7 +62,7 @@ async def main():
     server['row']['data']['settings']['names']=['Руслан','Аня']
     ctx2,pg2,errs2=await newpage(b)
     await pg2.goto(C); await pg2.wait_for_timeout(2500); await login(pg2)
-    await pg2.click('[data-tab="plan"]'); await pg2.click('[data-goto="2027-01"]')
+    await pg2.click('[data-act="edit-month"]')
     check('второй телефон загрузил данные с сервера', num if False else 'Аня' in await pg2.locator('.row.inc select').first.inner_text())
     inc=await pg2.locator('.row.inc [data-f="amount"]').first.input_value()
     check('второй телефон видит 25 млн', inc.replace(' ','')=='25000000', inc)
@@ -75,7 +75,7 @@ async def main():
     server['fail_get']=True; n_before=len(server['posts'])
     await pg3.goto(C); await pg3.wait_for_timeout(2500); await login(pg3)
     check('при сбое показан статус ошибки', 'Нет связи' in await pg3.locator('#sync').inner_text())
-    await pg3.click('[data-tab="plan"]'); await pg3.click('[data-goto="2027-01"]')
+    await pg3.click('[data-act="edit-month"]') if await pg3.locator('[data-act="edit-month"]').count() else None
     if await pg3.locator('.row.inc [data-f="amount"]').count():
         a=pg3.locator('.row.inc [data-f="amount"]').first; await a.fill('1'); await a.press('Tab'); await pg3.wait_for_timeout(1500)
     check('при сбое ничего не записано поверх сервера', len(server['posts'])==n_before, len(server['posts'])-n_before)
