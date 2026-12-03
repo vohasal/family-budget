@@ -23,12 +23,13 @@ const fmtInput = (n, keepZero = false) => (n || (keepZero && n === 0)) ? Number(
 
 /* ───────── state ───────── */
 let state = null;
-const ui = { tab: 'month', month: nowKey(), year: new Date().getFullYear(), spWho: localStorage.getItem('fb_me') || 'r0', spCur: 'UZS' };
+const ui = { tab: 'overview', editing: false, month: nowKey(), year: new Date().getFullYear(), calc: {}, whatIf: 0 };
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 const CAT_COLORS = ['#24388f', '#c2453b', '#2e7d4f', '#b7791f', '#6b46c1', '#0f7c8c', '#a23b72', '#5a6473', '#8a6d3b', '#3b6ea5'];
 
-function seed() {
+function seed() { return migrate(seedV1()); }
+function seedV1() {
   const cats = [
     ['Жильё', '#24388f'], ['Китай', '#c2453b'], ['Долги', '#a23b72'], ['Техника', '#6b46c1'],
     ['Жизнь', '#2e7d4f'], ['Продукты', '#0f7c8c'], ['Транспорт', '#b7791f'], ['Связь и подписки', '#3b6ea5'],
@@ -54,23 +55,38 @@ function seed() {
         ...e('Телефон', 'Техника', r[4]), ...e('Комп', 'Техника', r[5]), ...e('Деньги на жизнь', 'Жизнь', r[6]),
       ],
       savings: r[7] ? [{ id: uid(), goal: i === 6 ? gKz.id : gSave.id, amount: r[7] * M, currency: 'UZS' }] : [],
-      spends: [],
       note: i === 6 ? 'Остаток — на Казахстан' : '',
     };
   });
-  return { v: 1, settings: { names: ['Руслан', 'Она'], rate: 12500, display: 'UZS', lifeCat: cat('Жизнь'), lifeSplit: { r0: 25, r1: 25, both: 50 } }, categories: cats, goals: [gSave, gKz], months, deleted: [] };
+  return { v: 1, settings: { names: ['Руслан', 'Аля'], rate: 12500, display: 'UZS' }, categories: cats, goals: [gSave, gKz], months };
 }
 
 function migrate(s) {
   if (!s || typeof s !== 'object') return seed();
-  s.settings ||= { names: ['Руслан', 'Она'], rate: 12500, display: 'UZS' };
+  s.settings ||= { names: ['Руслан', 'Аля'], rate: 12500, display: 'UZS' };
   s.categories ||= []; s.goals ||= []; s.months ||= {};
-  s.deleted ||= [];
-  s.settings.lifeSplit ||= { r0: 25, r1: 25, both: 50 };
-  if (!s.settings.lifeCat || !s.categories.some((c) => c.id === s.settings.lifeCat)) {
-    s.settings.lifeCat = (s.categories.find((c) => c.name === 'Жизнь') || s.categories[0] || {}).id || null;
+  Object.values(s.months).forEach((m) => { delete m.spends; });
+  delete s.settings.lifeCat; delete s.settings.lifeSplit; delete s.deleted;
+  if ((s.v || 1) < 2) {
+    // v2: тип категории (обязательное / жизнь / личное), личное делится пропорционально доходу
+    if (s.settings.names[1] === 'Она') s.settings.names[1] = 'Аля';
+    const KIND = { 'Жизнь': 'life', 'Продукты': 'life', 'Кафе и развлечения': 'personal' };
+    s.categories.forEach((c) => { c.kind ||= KIND[c.name] || 'must'; });
+    let pc = s.categories.find((c) => c.kind === 'personal' && c.name === 'Личное');
+    if (!pc) { pc = { id: uid(), name: 'Личное', color: '#c04a86', kind: 'personal' }; s.categories.splice(5, 0, pc); }
+    const life = s.categories.find((c) => c.name === 'Жизнь');
+    for (const [k, m] of Object.entries(s.months)) {
+      if (!k.startsWith('2027-')) continue;
+      const lifeItems = m.expenses.filter((e) => life && e.cat === life.id && /на жизнь/i.test(e.name));
+      if (k < '2027-04') lifeItems.forEach((e) => { e.cat = pc.id; e.name = 'Деньги на жизнь (раздельно)'; });
+      else {
+        lifeItems.forEach((e) => { e.name = 'Деньги на жизнь (общие)'; });
+        if (!m.expenses.some((e) => e.cat === pc.id)) m.expenses.push({ id: uid(), name: 'Личное: гулянки, одежда', cat: pc.id, plan: 0, fact: null, currency: 'UZS' });
+      }
+    }
+    s.v = 2;
   }
-  Object.values(s.months).forEach((m) => { m.spends ||= []; });
+  s.categories.forEach((c) => { c.kind ||= 'must'; });
   return s;
 }
 
@@ -95,7 +111,7 @@ function fmt(uzs, short = false) {
 
 function getMonth(k, create = false) {
   let m = state.months[k];
-  if (!m && create) m = state.months[k] = { incomes: [], expenses: [], savings: [], spends: [], note: '' };
+  if (!m && create) m = state.months[k] = { incomes: [], expenses: [], savings: [], note: '' };
   return m;
 }
 const expVal = (e) => toBase(e.fact != null ? e.fact : e.plan, e.currency);
@@ -148,10 +164,6 @@ async function pushRemote() {
     if (r === false) { store.pending = true; setSync('error'); store.timer = setTimeout(pushRemote, 5000); return; }
     if (r === true) { renderView(); toast('Загружены данные с сервера'); return; }
   }
-  const cur = await store.client.from('budget').select('data, updated_at').eq('id', 'main').maybeSingle();
-  if (!cur.error && cur.data && cur.data.updated_at !== store.lastRemote) {
-    state = mergeRemote(state, migrate(cur.data.data)); saveLocal(); safeRender();
-  }
   const updated_at = new Date().toISOString();
   const { error } = await store.client.from('budget').upsert({ id: 'main', data: state, updated_at, updated_by: store.clientId });
   if (error) { setSync('error', error.message); return; }
@@ -168,19 +180,6 @@ async function pullRemote(silent = false) {
   }
   setSync('ok');
   return true;
-}
-// траты двух телефонов не должны перетирать друг друга: объединяем по id, удалённые — по списку deleted
-function mergeRemote(local, remote) {
-  const del = new Set([...(local.deleted || []), ...(remote.deleted || [])]);
-  for (const [k, rm] of Object.entries(remote.months)) {
-    const lm = local.months[k];
-    if (!lm) { local.months[k] = rm; continue; }
-    const ids = new Set(lm.spends.map((x) => x.id));
-    for (const sp of rm.spends || []) if (!ids.has(sp.id)) lm.spends.push(sp);
-  }
-  for (const m of Object.values(local.months)) m.spends = (m.spends || []).filter((x) => !del.has(x.id));
-  local.deleted = [...del].slice(-1000);
-  return local;
 }
 function setSync(st, msg) {
   store.sync = st;
@@ -247,9 +246,8 @@ function renderLogin(err = '') {
 
 /* ───────── shell ───────── */
 const TABS = [
-  ['year', 'Год', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'],
-  ['month', 'Месяц', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'],
-  ['life', 'Жизнь', '<path d="M3 7h15a3 3 0 0 1 3 3v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 7l12-4v4M16 14h1"/>'],
+  ['overview', 'Обзор', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'],
+  ['plan', 'План', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'],
   ['goals', 'Цели', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'],
   ['settings', 'Настройки', '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'],
 ];
@@ -271,8 +269,9 @@ function renderApp() {
 function renderView() {
   document.querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false'));
   const v = $('#view'); if (!v) return;
-  v.innerHTML = ({ year: viewYear, month: viewMonth, life: viewLife, goals: viewGoals, settings: viewSettings })[ui.tab]();
-  if (ui.tab === 'month') updateMonthComputed();
+  v.innerHTML = ({ overview: viewOverview, plan: ui.editing ? viewMonth : viewYear, goals: viewGoals, settings: viewSettings })[ui.tab]();
+  if (ui.tab === 'plan' && ui.editing) updateMonthComputed();
+  if (ui.tab === 'overview') drawCharts();
 }
 
 /* ───────── year view ───────── */
@@ -317,7 +316,7 @@ function viewYear() {
       <div><span>Во всех целях по плану</span><b>${fmt(totalGoals)}</b></div>
     </section>
     <section class="sheet chart-sheet">
-      <div class="legend"><span><i class="sw exp"></i>расходы</span><span><i class="sw rest"></i>остаток</span><span class="muted">нажмите на месяц, чтобы открыть</span></div>
+      <div class="legend"><span><i class="sw exp"></i>расходы</span><span><i class="sw rest"></i>остаток</span><span class="muted">нажмите на месяц, чтобы изменить план</span></div>
       <div class="chart">${bars}</div>
     </section>
     <section class="sheet">
@@ -338,6 +337,7 @@ function viewMonth() {
   const k = ui.month, m = getMonth(k);
   const prev = shiftKey(k, -1);
   const head = `
+    <button class="linklike back" data-act="back-year">← Весь ${parseKey(k).y} год</button>
     <section class="month-head">
       <button class="icon-btn" data-act="m-prev" aria-label="Предыдущий месяц">‹</button>
       <h1 class="hand">${keyLabel(k)}</h1>
@@ -380,6 +380,7 @@ function viewMonth() {
     </div>`).join('');
   return head + `
     <section id="summary" class="summary"></section>
+    <p id="pers" class="pers"></p>
     <div class="month-grid">
       <div>
         <section class="sheet">
@@ -421,6 +422,10 @@ function updateMonthComputed() {
     <div><span>Расходы${t.hasFact ? ` <small>план ${fmt(t.planned, true)}</small>` : ''}</span><b>${fmt(t.expenses)}</b></div>
     <div class="hl"><span>Остаток</span><b><mark class="${t.rest < 0 ? 'neg' : ''}">${fmt(t.rest)}</mark></b></div>
     <div class="${t.free < 0 ? 'warn' : ''}"><span>${t.free < 0 ? 'Не хватает' : 'Не распределено'}</span><b>${fmt(Math.abs(t.free))}</b></div>`;
+  const b = breakdown(k), sh = shares(k), nm = state.settings.names;
+  $('#pers').innerHTML = b.personal
+    ? `Личное ${fmt(b.personal)}: ${esc(nm[0])} <b>${fmt(b.personal * sh.r0)}</b> (${pctStr(sh.r0)}), ${esc(nm[1])} <b>${fmt(b.personal * sh.r1)}</b> (${pctStr(sh.r1)})${sh.known ? ' — по доходу' : ' — поровну: доход не разделён по людям'}.`
+    : 'Личных денег в этом месяце нет. Добавьте расход с категорией «Личное».';
   $('#sum-inc').textContent = fmt(t.income);
   $('#sum-exp').textContent = fmt(t.expenses);
   $('#sum-sav').textContent = fmt(t.saved);
@@ -435,85 +440,196 @@ function updateMonthComputed() {
   }).join('') : '<p class="muted">Нет расходов.</p>';
 }
 
-/* ───────── life: личные и общие деньги на жизнь ───────── */
-const POTS = () => [['r0', state.settings.names[0]], ['r1', state.settings.names[1]], ['both', 'Общее']];
-function lifeData(k) {
-  const m = state.months[k]; if (!m) return null;
-  const total = m.expenses.filter((e) => e.cat === state.settings.lifeCat).reduce((s, e) => s + toBase(e.plan, e.currency), 0);
-  const split = state.settings.lifeSplit;
-  const pots = POTS().map(([id, name]) => {
-    const limit = total * (split[id] || 0) / 100;
-    const spent = m.spends.filter((x) => x.who === id).reduce((s, x) => s + toBase(x.amount, x.currency), 0);
-    return { id, name, limit, spent, left: limit - spent };
+/* ───────── аналитика ───────── */
+const KINDS = [['must', 'Обязательное'], ['life', 'На жизнь'], ['personal', 'Личное'], ['save', 'Откладываем']];
+const catOf = (id) => state.categories.find((c) => c.id === id);
+function breakdown(k) {
+  const r = { must: 0, life: 0, personal: 0 };
+  const m = state.months[k]; if (!m) return r;
+  m.expenses.forEach((e) => { r[catOf(e.cat)?.kind || 'must'] += expVal(e); });
+  return r;
+}
+function shares(k) {
+  const m = state.months[k]; let a = 0, b = 0;
+  m?.incomes.forEach((i) => { const v = toBase(i.amount, i.currency); if (i.who === 'r0') a += v; if (i.who === 'r1') b += v; });
+  return a + b ? { r0: a / (a + b), r1: b / (a + b), known: true } : { r0: 0.5, r1: 0.5, known: false };
+}
+const MONTHS_IN = ['январе','феврале','марте','апреле','мае','июне','июле','августе','сентябре','октябре','ноябре','декабре'];
+const lowerMonth = (k) => { const { y, m } = parseKey(k); return `${MONTHS[m].toLowerCase()} ${y}`; };
+const inMonth = (k) => { const { y, m } = parseKey(k); return `в ${MONTHS_IN[m]} ${y}`; };
+// прогноз цели: план по месяцам, после последнего месяца плана — средним темпом
+function goalForecast(g, perMonth = null) {
+  const target = toBase(g.target, g.currency); if (!target) return null;
+  const now = nowKey(), keys = Object.keys(state.months).sort();
+  const contrib = {};
+  keys.forEach((k) => { contrib[k] = state.months[k].savings.filter((x) => x.goal === g.id).reduce((a, x) => a + toBase(x.amount, x.currency), 0); });
+  const withMoney = keys.filter((k) => contrib[k] > 0);
+  const pace = withMoney.length ? withMoney.reduce((a, k) => a + contrib[k], 0) / withMoney.length : 0;
+  const last = keys[keys.length - 1] || now;
+  let savedNow = toBase(g.initial, g.currency);
+  keys.forEach((k) => { if (k <= now) savedNow += contrib[k]; });
+  // симуляция
+  let cum = perMonth != null ? savedNow : toBase(g.initial, g.currency);
+  let k = perMonth != null ? shiftKey(now, 1) : (keys[0] && keys[0] < now ? keys[0] : (keys[0] || now));
+  if (perMonth == null && savedNow >= target) return { target, savedNow, status: 'done', pace, last };
+  let reachedAt = null, atDeadline = null;
+  for (let i = 0; i < 240; i++, k = shiftKey(k, 1)) {
+    cum += perMonth != null ? perMonth : (k <= last ? (contrib[k] || 0) : pace);
+    if (g.deadline && k === g.deadline) atDeadline = cum;
+    if (!reachedAt && cum >= target) reachedAt = k;
+    if (reachedAt && (!g.deadline || k >= g.deadline)) break;
+  }
+  if (g.deadline && atDeadline == null) atDeadline = g.deadline < (keys[0] || now) ? savedNow : cum;
+  const monthsLeft = g.deadline ? Math.max(1, monthsBetween(now, g.deadline) + (now <= g.deadline ? 0 : 1)) : null;
+  const need = monthsLeft ? Math.max(0, target - savedNow) / monthsLeft : null;
+  let status = 'none';
+  if (savedNow >= target) status = 'done';
+  else if (g.deadline) status = reachedAt && reachedAt <= g.deadline ? 'ok' : 'late';
+  else if (reachedAt) status = 'eta';
+  return { target, savedNow, reachedAt, atDeadline, need, pace, status, shortfall: g.deadline ? Math.max(0, target - (atDeadline || 0)) : 0, monthsLeft, last };
+}
+function goalStatusText(g, f) {
+  if (!f) return { cls: 'none', text: 'Укажите сумму цели.' };
+  if (f.status === 'done') return { cls: 'ok', text: 'Цель уже набрана.' };
+  if (f.status === 'ok') return { cls: 'ok', text: `Успеваете: по плану наберёте ${inMonth(f.reachedAt)}${f.reachedAt < g.deadline ? ', раньше срока' : ''}.` };
+  if (f.status === 'late') {
+    const extra = f.monthsLeft ? f.shortfall / f.monthsLeft : f.shortfall;
+    return { cls: 'late', text: `К сроку (${lowerMonth(g.deadline)}) не хватит ${fmt(f.shortfall)}. Откладывайте на ${fmt(extra)} в месяц больше${f.reachedAt ? ` — или при нынешнем плане наберёте только ${inMonth(f.reachedAt)}` : ''}.` };
+  }
+  if (f.status === 'eta') return { cls: 'ok', text: `По плану наберёте ${inMonth(f.reachedAt)}.` };
+  return { cls: 'none', text: 'Пока в эту цель ничего не откладываете — добавьте её в план месяца.' };
+}
+const pctStr = (x) => `${Math.round(x * 100)}%`;
+const toDisp = (v) => (state.settings.display === 'USD' ? Math.round(v / (state.settings.rate || 1)) : Math.round(v));
+
+/* ───────── обзор ───────── */
+function viewOverview() {
+  const y = ui.year, keys = MONTHS.map((_, i) => mkey(y, i)).filter((k) => state.months[k]);
+  const head = `<section class="year-head">
+      <button class="icon-btn" data-act="year-prev" aria-label="Предыдущий год">‹</button>
+      <h1 class="hand">${y}</h1>
+      <button class="icon-btn" data-act="year-next" aria-label="Следующий год">›</button></section>`;
+  if (!keys.length) return head + `<section class="sheet empty"><p>На ${y} год плана нет. Заполните месяцы во вкладке «План».</p><button class="btn primary" data-tab="plan">Открыть план</button></section>`;
+  const T = keys.map((k) => ({ k, ...monthTotals(k), ...breakdown(k), sh: shares(k) }));
+  const sum = (f) => T.reduce((a, x) => a + x[f], 0);
+  const rest = sum('rest'), avg = rest / keys.length, income = sum('income');
+  const nk = nowKey();
+  const doneSoFar = T.filter((x) => x.k <= nk).reduce((a, x) => a + x.rest, 0);
+  const best = T.reduce((a, x) => (x.rest > a.rest ? x : a), T[0]);
+
+  // цели
+  const goals = state.goals.map((g) => {
+    const f = goalForecast(g), st = goalStatusText(g, f);
+    const p = f ? Math.min(100, ((g.deadline ? f.atDeadline : f.target) / f.target) * 100) : 0;
+    return `<div class="ov-goal ${st.cls}">
+      <div class="ov-goal-top"><span class="hand">${esc(g.name)}</span><b>${fmt(f?.target || 0)}</b></div>
+      <div class="progress small"><span class="p-now" style="width:${p}%"></span></div>
+      <p><span class="st-icon" aria-hidden="true">${st.cls === 'ok' ? '✓' : st.cls === 'late' ? '!' : '·'}</span>${st.text}${f && f.need && f.status !== 'done' ? ` Чтобы успеть, нужно в среднем ${fmt(f.need)} в месяц.` : ''}</p>
+    </div>`;
+  }).join('') || '<p class="muted">Целей пока нет. <button class="linklike" data-tab="goals">Добавить цель</button></p>';
+
+  // личные
+  const persMonths = T.filter((x) => x.personal > 0);
+  const anyUnknown = persMonths.some((x) => !x.sh.known);
+  const nm = state.settings.names;
+  const persRows = T.map((x) => `<tr class="${x.k === nk ? 'now' : ''}${x.personal ? '' : ' zero'}" data-goto="${x.k}"><th scope="row">${MONTHS[parseKey(x.k).m]}</th>
+      <td>${x.personal ? fmt(x.personal * x.sh.r0, true) : '—'}</td><td>${x.personal ? fmt(x.personal * x.sh.r1, true) : '—'}</td><td class="muted">${x.personal ? fmt(x.personal, true) : '0'}</td></tr>`).join('');
+  const zeroFrom = T.filter((x) => !x.personal).map((x) => MONTHS[parseKey(x.k).m].toLowerCase());
+  const leftMonths = T.filter((x) => x.k >= nk).length || T.length;
+  const wi = ui.whatIf || 0;
+
+  // куда уходят деньги
+  const parts = { must: sum('must'), life: sum('life'), personal: sum('personal'), save: Math.max(0, rest) };
+  const totalOut = parts.must + parts.life + parts.personal + parts.save || 1;
+  const stack = KINDS.filter(([id]) => parts[id] > 0).map(([id, n]) => `<span class="seg-${id}" style="flex-grow:${parts[id]}" title="${n}: ${fmt(parts[id])}"></span>`).join('');
+  const legend = KINDS.map(([id, n]) => `<li><i class="sw-${id}"></i><span>${n}</span><b>${fmt(parts[id], true)}</b><small>${pctStr(parts[id] / totalOut)}</small></li>`).join('');
+
+  // подсказки
+  const tips = [];
+  T.filter((x) => x.rest <= 0).forEach((x) => {
+    const big = [...state.months[x.k].expenses].sort((a, b) => expVal(b) - expVal(a))[0];
+    tips.push(`<b>${MONTHS[parseKey(x.k).m]}</b>: ${x.rest < 0 ? `не хватает ${fmt(-x.rest)}` : 'ничего не откладываете'}${big ? ` — самая большая статья «${esc(big.name)}» ${fmt(expVal(big), true)}` : ''}.`);
   });
-  return { m, total, pots, spent: pots.reduce((s, p) => s + p.spent, 0) };
-}
-function daysLeft(k) {
-  if (k !== nowKey()) return null;
-  const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1;
-}
-function viewLife() {
-  const k = ui.month, L = lifeData(k);
-  const head = `<section class="month-head">
-      <button class="icon-btn" data-act="m-prev" aria-label="Предыдущий месяц">‹</button>
-      <h1 class="hand">${keyLabel(k)}</h1>
-      <button class="icon-btn" data-act="m-next" aria-label="Следующий месяц">›</button></section>`;
-  if (!L) return head + `<section class="sheet empty"><p>Месяц ещё не заполнен. Сначала задайте расходы во вкладке «Месяц».</p>
-    <button class="btn primary" data-tab="month">Открыть месяц</button></section>`;
-  const lifeCatName = state.categories.find((c) => c.id === state.settings.lifeCat)?.name || '—';
-  const dl = daysLeft(k);
-  const split = state.settings.lifeSplit, sum = (split.r0 || 0) + (split.r1 || 0) + (split.both || 0);
-  const pots = L.pots.map((p) => {
-    const pct = p.limit ? Math.min(100, (p.spent / p.limit) * 100) : (p.spent ? 100 : 0);
-    const over = p.left < 0;
-    return `<article class="pot ${p.id === ui.spWho ? 'me' : ''} ${over ? 'over' : ''}">
-      <h3 class="hand">${esc(p.name)}</h3>
-      <p class="pot-left"><b>${fmt(Math.abs(p.left))}</b> ${over ? 'перерасход' : 'осталось'}</p>
-      <div class="progress small"><span class="p-now" style="width:${pct}%"></span></div>
-      <p class="pot-sub">потрачено ${fmt(p.spent, true)} из ${fmt(p.limit, true)}${dl && !over && p.left > 0 ? ` · ${fmt(p.left / dl, true)} в день` : ''}</p>
-    </article>`;
-  }).join('');
-  const whoSeg = POTS().map(([id, n]) => `<button type="button" data-act="sp-who" data-v="${id}" aria-pressed="${ui.spWho === id}">${esc(n)}</button>`).join('');
-  const defDate = todayISO().startsWith(k) ? todayISO() : `${k}-01`;
-  const sorted = [...L.m.spends].sort((a, b) => (b.date + b.ts).localeCompare(a.date + a.ts));
-  let lastDate = '';
-  const list = sorted.map((x) => {
-    const pot = POTS().find(([id]) => id === x.who);
-    const dh = x.date !== lastDate ? `<div class="sp-date">${new Date(x.date + 'T00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' })}</div>` : '';
-    lastDate = x.date;
-    return `${dh}<div class="sp" data-spend="${x.id}">
-      <span class="chip chip-${x.who}">${esc(pot ? pot[1] : '?')}</span>
-      <span class="sp-note">${esc(x.note) || '<span class="muted">без описания</span>'}</span>
-      <b>${fmt(toBase(x.amount, x.currency))}</b>
-      <button class="icon-btn del" data-act="sp-del" aria-label="Удалить трату">×</button></div>`;
-  }).join('');
+  if (best && best.rest > 0) tips.push(`Больше всего откладываете в ${MONTHS_IN[parseKey(best.k).m]}: ${fmt(best.rest)}.`);
+  if (zeroFrom.length && persMonths.length) tips.push(`Личные деньги не заложены: ${zeroFrom.join(', ')}. Впишите их в план, если хотите тратить на себя.`);
+  if (anyUnknown) tips.push('Доход записан общим числом — личное делится 50/50. Разделите доход на Руслана и Алю в плане, тогда поделится пропорционально.');
+  const hasUnalloc = T.filter((x) => x.free > 1).reduce((a, x) => a + x.free, 0);
+  if (hasUnalloc > 0) tips.push(`${fmt(hasUnalloc)} остатка не привязаны к целям — их можно направить в цель.`);
+
   return head + `
-    <p class="life-total muted">На жизнь в этом месяце: <b>${fmt(L.total)}</b> — сумма расходов категории «${esc(lifeCatName)}» во вкладке «Месяц». Потрачено всего ${fmt(L.spent)}.</p>
-    ${L.total ? '' : '<p class="hint">Добавьте в «Месяц» расход с категорией «' + esc(lifeCatName) + '», чтобы появились лимиты.</p>'}
-    <section class="pots">${pots}</section>
-    <form id="spend-form" class="sheet spend-form">
-      <div class="sheet-head"><h2>Новая трата</h2></div>
-      <div class="seg who" role="group" aria-label="Чьи деньги">${whoSeg}</div>
-      <div class="sp-fields">
-        <span class="inline amt"><input id="sp-amt" class="num" inputmode="decimal" placeholder="Сумма" aria-label="Сумма" autocomplete="off">
-          <button type="button" class="cur" data-act="sp-cur">${ui.spCur === 'USD' ? '$' : 'сум'}</button></span>
-        <input id="sp-note" placeholder="На что: продукты, такси, кофе…" aria-label="Описание" autocomplete="off">
-        <input id="sp-date" type="date" value="${defDate}" min="${k}-01" max="${k}-31" aria-label="Дата">
-      </div>
-      <button class="btn primary" type="submit">Добавить трату</button>
-    </form>
-    <section class="sheet">
-      <div class="sheet-head"><h2>Траты</h2><b>${fmt(L.spent)}</b></div>
-      <div class="sp-list">${list || '<p class="muted">Пока ничего. Записывайте траты сразу — так видно, сколько осталось.</p>'}</div>
+    <section class="hero">
+      <p class="muted">За ${y} год отложите</p>
+      <p class="hero-num hand">${fmt(rest)}</p>
+      <p>Это ${pctStr(income ? rest / income : 0)} дохода — в среднем <b>${fmt(avg)}</b> в месяц.${doneSoFar > 0 && keys[0] <= nk ? ` На сегодня уже ${fmt(doneSoFar)}.` : ''}</p>
     </section>
-    <section class="sheet">
-      <div class="sheet-head"><h2>Как делим</h2></div>
-      <div class="fields three">
-        ${POTS().map(([id, n]) => `<label>${esc(n)}, %<input class="num" data-split="${id}" inputmode="numeric" value="${split[id] || 0}"></label>`).join('')}
-      </div>
-      <p class="hint ${sum !== 100 ? 'error' : ''}">${sum !== 100 ? `Сейчас в сумме ${sum}% — должно быть 100%.` : 'Доли действуют для всех месяцев. «Общее» — продукты, дом, совместные траты.'}</p>
-    </section>`;
+    <div class="ov-grid">
+      <section class="sheet">
+        <div class="sheet-head"><h2>Цели</h2><button class="linklike" data-tab="goals">Калькулятор</button></div>
+        <div class="ov-goals">${goals}</div>
+      </section>
+      <section class="sheet">
+        <div class="sheet-head"><h2>Как растут накопления</h2></div>
+        <div id="growth" class="linechart" data-year="${y}"></div>
+      </section>
+      <section class="sheet">
+        <div class="sheet-head"><h2>Личные деньги в месяц</h2></div>
+        <p class="hint">Делятся пропорционально доходу. Нажмите на месяц, чтобы поменять сумму.</p>
+        <table class="ledger small"><thead><tr><th>Месяц</th><th>${esc(nm[0])}</th><th>${esc(nm[1])}</th><th>Всего</th></tr></thead><tbody>${persRows}</tbody></table>
+        <div class="whatif">
+          <label>Что если выделить на личное ещё<span class="inline"><input class="num" data-whatif inputmode="decimal" value="${fmtInput(toDisp(wi))}" placeholder="0"><span class="unit">${state.settings.display === 'USD' ? '$' : 'сум'} в месяц</span></span></label>
+          ${wi ? `<p>Каждому: ${esc(nm[0])} +${fmt(wi * (T[0]?.sh.r0 ?? 0.5), true)}, ${esc(nm[1])} +${fmt(wi * (T[0]?.sh.r1 ?? 0.5), true)}. За ${leftMonths} мес. отложите на ${fmt(wi * leftMonths)} меньше — <b>${fmt(rest - wi * leftMonths)}</b> за год.</p>` : '<p class="muted">Введите сумму — покажу, как это скажется на накоплениях.</p>'}
+        </div>
+      </section>
+      <section class="sheet">
+        <div class="sheet-head"><h2>Куда уходят деньги за год</h2><b>${fmt(income)}</b></div>
+        <div class="stackbar" role="img" aria-label="${KINDS.map(([id, n]) => `${n} ${pctStr(parts[id] / totalOut)}`).join(', ')}">${stack}</div>
+        <ul class="stack-legend">${legend}</ul>
+      </section>
+    </div>
+    ${tips.length ? `<section class="sheet"><div class="sheet-head"><h2>На что обратить внимание</h2></div><ul class="tips">${tips.map((t) => `<li>${t}</li>`).join('')}</ul></section>` : ''}`;
 }
+
+// линейный график накоплений (одна серия, подсказка при наведении)
+function drawCharts() {
+  const el = $('#growth'); if (!el) return;
+  const y = Number(el.dataset.year);
+  const pts = []; let cum = 0;
+  MONTHS.forEach((_, i) => { const k = mkey(y, i); if (!state.months[k]) return; const t = monthTotals(k); cum += t.rest; pts.push({ k, i, add: t.rest, cum }); });
+  if (!pts.length) { el.innerHTML = ''; return; }
+  const W = Math.max(280, el.clientWidth), H = 200, pl = 44, pr = 10, pt = 12, pb = 24;
+  const maxV = Math.max(1, ...pts.map((p) => p.cum)), minV = Math.min(0, ...pts.map((p) => p.cum));
+  const X = (i) => pl + (i / 11) * (W - pl - pr), Yv = (v) => pt + (1 - (v - minV) / (maxV - minV)) * (H - pt - pb);
+  const line = pts.map((p, j) => `${j ? 'L' : 'M'}${X(p.i).toFixed(1)},${Yv(p.cum).toFixed(1)}`).join('');
+  const area = `${line}L${X(pts[pts.length - 1].i).toFixed(1)},${Yv(0)}L${X(pts[0].i).toFixed(1)},${Yv(0)}Z`;
+  const ticks = [0, maxV / 2, maxV].map((v) => `<line x1="${pl}" x2="${W - pr}" y1="${Yv(v)}" y2="${Yv(v)}" class="gridline"/><text x="${pl - 6}" y="${Yv(v) + 4}" text-anchor="end" class="axis">${fmt(v, true)}</text>`).join('');
+  const xl = MONTHS_SHORT.map((m, i) => (i % (W < 420 ? 2 : 1) === 0 ? `<text x="${X(i)}" y="${H - 6}" text-anchor="middle" class="axis">${m}</text>` : '')).join('');
+  const goalLines = state.goals.filter((g) => g.deadline?.startsWith(`${y}-`)).map((g, n) => {
+    const i = parseKey(g.deadline).m;
+    return `<line x1="${X(i)}" x2="${X(i)}" y1="${pt}" y2="${H - pb}" class="deadline"/>`;
+  }).join('');
+  const dls = state.goals.filter((g) => g.deadline?.startsWith(`${y}-`)).map((g) => `${esc(g.name)} — ${MONTHS[parseKey(g.deadline).m].toLowerCase()}`);
+  const hits = pts.map((p) => `<rect x="${X(p.i) - (W - pl - pr) / 22}" y="0" width="${(W - pl - pr) / 11}" height="${H}" fill="transparent" data-pt="${p.i}"/>`).join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Накопления по месяцам, к концу года ${fmt(cum)}">
+    ${ticks}${goalLines}<path d="${area}" class="area"/><path d="${line}" class="line"/>
+    <line class="cross" x1="0" x2="0" y1="${pt}" y2="${H - pb}" visibility="hidden"/>
+    <circle class="dot" r="5" visibility="hidden"/>
+    <circle class="dot end" r="5" cx="${X(pts[pts.length - 1].i)}" cy="${Yv(cum)}"/>
+    ${xl}${hits}</svg><div class="tip" hidden></div>
+    ${dls.length ? `<p class="chart-note"><i class="dash"></i>сроки целей: ${dls.join(', ')}</p>` : ''}`;
+  const svg = el.querySelector('svg'), tip = el.querySelector('.tip'), dot = svg.querySelector('.dot'), cross = svg.querySelector('.cross');
+  const show = (r) => {
+    const p = pts.find((q) => q.i === Number(r.dataset.pt));
+    dot.setAttribute('cx', X(p.i)); dot.setAttribute('cy', Yv(p.cum)); dot.setAttribute('visibility', 'visible');
+    cross.setAttribute('x1', X(p.i)); cross.setAttribute('x2', X(p.i)); cross.setAttribute('visibility', 'visible');
+    tip.hidden = false;
+    tip.innerHTML = `<b>${MONTHS[p.i]}</b><span>${p.add >= 0 ? '+' : ''}${fmt(p.add)} за месяц</span><span>всего ${fmt(p.cum)}</span>`;
+    const left = Math.min(Math.max(0, X(p.i) * (el.clientWidth / W) - 70), el.clientWidth - 150);
+    tip.style.left = `${left}px`;
+  };
+  svg.querySelectorAll('[data-pt]').forEach((r) => { r.addEventListener('pointerenter', () => show(r)); r.addEventListener('click', () => show(r)); });
+  svg.addEventListener('pointerleave', () => { tip.hidden = true; dot.setAttribute('visibility', 'hidden'); cross.setAttribute('visibility', 'hidden'); });
+}
+let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(() => { if (ui.tab === 'overview') drawCharts(); }, 150); });
 
 /* ───────── goals ───────── */
 function viewGoals() {
@@ -522,13 +638,12 @@ function viewGoals() {
     const s = goalStats(g);
     const p1 = s.target ? Math.min(100, (s.toDate / s.target) * 100) : 0;
     const p2 = s.target ? Math.min(100, (s.planned / s.target) * 100) : 0;
-    const done = s.toDate >= s.target && s.target > 0;
-    let note;
-    if (done) note = 'Цель достигнута.';
-    else if (s.overdue) note = `Срок прошёл, осталось ${fmt(s.left)}.`;
-    else if (s.perMonth != null) note = `Нужно откладывать ${fmt(s.perMonth)} в месяц, чтобы успеть к сроку (${keyLabel(g.deadline).toLowerCase()}).`;
-    else note = 'Без срока.';
-    const planNote = s.planned >= s.target ? 'По плану набирается полностью.' : `По плану в месяцах набирается ${fmt(s.planned)} из ${fmt(s.target)}.`;
+    const f = goalForecast(g), st = goalStatusText(g, f);
+    const calcV = ui.calc[g.id] ?? (f?.need ? Math.ceil(f.need / 100000) * 100000 : 0);
+    const cf = calcV > 0 ? goalForecast(g, calcV) : null;
+    const calcText = !s.target ? '' : calcV > 0
+      ? (cf?.reachedAt ? `накопите <b>${inMonth(cf.reachedAt)}</b>${g.deadline ? (cf.reachedAt <= g.deadline ? ' — успеваете к сроку' : ' — позже срока') : ''}.` : 'не хватит и за 20 лет.')
+      : 'введите сумму.';
     return `<article class="sheet goal" data-list="goals" data-id="${g.id}">
       <div class="goal-top">
         <input class="goal-name hand" data-f="name" value="${esc(g.name)}" aria-label="Название цели">
@@ -538,7 +653,8 @@ function viewGoals() {
         <span class="p-plan" style="width:${p2}%"></span><span class="p-now" style="width:${p1}%"></span>
       </div>
       <p class="goal-nums"><b>${fmt(s.toDate)}</b> из ${fmt(s.target)} <span class="muted">· ${Math.round(p1)}% на сегодня</span></p>
-      <p class="goal-note">${note} ${planNote}</p>
+      <p class="goal-note st-${st.cls}">${st.text}${f?.need && f.status !== 'done' ? ` Чтобы успеть, нужно ${fmt(f.need)} в месяц.` : ''}</p>
+      ${s.target && s.toDate < s.target ? `<div class="calc"><label>Если откладывать в месяц<span class="inline"><input class="num" data-calc="${g.id}" inputmode="decimal" value="${fmtInput(toDisp(calcV))}" placeholder="0"><span class="unit">${state.settings.display === 'USD' ? '$' : 'сум'}</span></span></label><p>…${calcText}</p></div>` : ''}
       <div class="goal-fields">
         <label>Сумма цели<span class="inline"><input class="num" data-f="target" inputmode="decimal" value="${fmtInput(g.target)}">${curBtn(g.currency)}</span></label>
         <label>Уже есть<input class="num" data-f="initial" inputmode="decimal" value="${fmtInput(g.initial)}" placeholder="0"></label>
@@ -547,7 +663,7 @@ function viewGoals() {
     </article>`;
   }).join('');
   return `<section class="page-head"><h1 class="hand">На что копим</h1>
-      <p class="muted">Деньги в цель попадают из вкладки «Месяц» → «Откладываем». Жёлтым — уже накоплено, штриховкой — запланировано.</p></section>
+      <p class="muted">Деньги в цель попадают из плана месяца → «Откладываем». Жёлтым — уже накоплено, штриховкой — запланировано.</p></section>
     <div class="goals">${cards || '<section class="sheet empty"><p>Целей пока нет. Добавьте первую: отпуск, подушка безопасности, машина.</p></section>'}</div>
     <button class="btn primary" data-act="add-goal">+ Новая цель</button>`;
 }
@@ -559,6 +675,7 @@ function viewSettings() {
     <div class="row cat" data-list="categories" data-id="${c.id}">
       <input type="color" data-f="color" value="${c.color}" aria-label="Цвет">
       <input class="name" data-f="name" value="${esc(c.name)}" aria-label="Название категории">
+      <select data-f="kind" aria-label="Тип">${KINDS.slice(0, 3).map(([id, n]) => `<option value="${id}" ${c.kind === id ? 'selected' : ''}>${n}</option>`).join('')}</select>
       ${delBtn}
     </div>`).join('');
   return `<section class="page-head"><h1 class="hand">Настройки</h1></section>
@@ -598,8 +715,7 @@ function viewSettings() {
       <div>
         <section class="sheet">
           <div class="sheet-head"><h2>Категории расходов</h2></div>
-          <label class="life-cat">Какая категория — «деньги на жизнь»
-            <select data-set="lifeCat">${state.categories.map((c) => `<option value="${c.id}" ${c.id === s.lifeCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+          <p class="hint">Тип нужен для обзора: «Личное» делится между вами по доходу, «На жизнь» — общие траты на еду и быт.</p>
           <div class="rows">${cats}</div>
           <button class="btn ghost" data-act="add-cat">+ Категория</button>
         </section>
@@ -618,15 +734,15 @@ const NUM_FIELDS = ['amount', 'plan', 'fact', 'target', 'initial'];
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.matches('[data-act="import"]')) return importFile(el.files[0]);
-  if (el.dataset.split) {
-    state.settings.lifeSplit[el.dataset.split] = Math.max(0, Math.min(100, Math.round(parseNum(el.value))));
-    save(); return renderView();
+  if (el.dataset.calc != null || el.matches('[data-whatif]')) {
+    const v = toBase(parseNum(el.value), state.settings.display === 'USD' ? 'USD' : 'UZS');
+    if (el.dataset.calc) ui.calc[el.dataset.calc] = v; else ui.whatIf = v;
+    return renderView();
   }
   if (el.matches('[data-note]')) { state.months[ui.month].note = el.value; return save(); }
   if (el.dataset.set) {
     const s = state.settings;
     if (el.dataset.set === 'rate') { s.rate = parseNum(el.value) || 1; el.value = fmtInput(s.rate); }
-    else if (el.dataset.set === 'lifeCat') s.lifeCat = el.value;
     else s.names[el.dataset.set === 'name0' ? 0 : 1] = el.value.trim() || (el.dataset.set === 'name0' ? 'Руслан' : 'Она');
     return save();
   }
@@ -639,30 +755,21 @@ document.addEventListener('change', (e) => {
   } else item[f] = el.value;
   if (f === 'cat') row.style.setProperty('--cat', state.categories.find((c) => c.id === el.value)?.color);
   save();
-  if (ui.tab === 'month') updateMonthComputed();
+  if (ui.tab === 'plan' && ui.editing) updateMonthComputed();
   else if (listName === 'goals' && f !== 'name') renderView();
-});
-
-document.addEventListener('submit', (e) => {
-  if (e.target.id !== 'spend-form') return;
-  e.preventDefault();
-  const amount = parseNum($('#sp-amt').value);
-  if (amount <= 0) { $('#sp-amt').focus(); return toast('Введите сумму'); }
-  const m = getMonth(ui.month, true);
-  m.spends.push({ id: uid(), who: ui.spWho, amount, currency: ui.spCur, note: $('#sp-note').value.trim(), date: $('#sp-date').value || `${ui.month}-01`, ts: Date.now() });
-  save(); renderView(); toast('Трата записана');
 });
 
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-tab],[data-act],[data-goto]');
   if (!t || t.tagName === 'INPUT') return;
-  if (t.dataset.tab) { ui.tab = t.dataset.tab; renderView(); window.scrollTo(0, 0); return; }
-  if (t.dataset.goto) { ui.month = t.dataset.goto; ui.tab = 'month'; renderView(); window.scrollTo(0, 0); return; }
+  if (t.dataset.tab) { if (t.dataset.tab === 'plan' && ui.tab === 'plan') ui.editing = false; ui.tab = t.dataset.tab; renderView(); window.scrollTo(0, 0); return; }
+  if (t.dataset.goto) { ui.month = t.dataset.goto; ui.year = parseKey(ui.month).y; ui.tab = 'plan'; ui.editing = true; renderView(); window.scrollTo(0, 0); return; }
   const act = t.dataset.act, row = t.closest('[data-list]');
   const k = ui.month;
   switch (act) {
     case 'm-prev': ui.month = shiftKey(k, -1); ui.year = parseKey(ui.month).y; return renderView();
     case 'm-next': ui.month = shiftKey(k, 1); ui.year = parseKey(ui.month).y; return renderView();
+    case 'back-year': ui.editing = false; return renderView();
     case 'year-prev': ui.year--; return renderView();
     case 'year-next': ui.year++; return renderView();
     case 'start-empty': getMonth(k, true); save(); return renderView();
@@ -670,7 +777,7 @@ document.addEventListener('click', (e) => {
       const src = state.months[shiftKey(k, -1)];
       const clone = JSON.parse(JSON.stringify(src));
       ['incomes', 'expenses', 'savings'].forEach((l) => clone[l].forEach((x) => { x.id = uid(); if (l === 'expenses') x.fact = null; }));
-      clone.note = ''; clone.spends = []; state.months[k] = clone; save(); toast('Скопировано, факт очищен'); return renderView();
+      clone.note = ''; state.months[k] = clone; save(); toast('Скопировано, факт очищен'); return renderView();
     }
     case 'clear-month':
       if (confirmTwice(t, 'Точно очистить?')) { delete state.months[k]; save(); renderView(); }
@@ -714,21 +821,11 @@ document.addEventListener('click', (e) => {
       state.goals.push({ id: uid(), name: 'Новая цель', target: 0, currency: 'UZS', deadline: '', initial: 0 });
       save(); renderView(); document.querySelector('.goal:last-child .goal-name')?.select(); return;
     case 'add-cat':
-      state.categories.push({ id: uid(), name: 'Новая категория', color: CAT_COLORS[state.categories.length % CAT_COLORS.length] });
+      state.categories.push({ id: uid(), name: 'Новая категория', kind: 'must', color: CAT_COLORS[state.categories.length % CAT_COLORS.length] });
       save(); return renderView();
-    case 'sp-who': ui.spWho = t.dataset.v; localStorage.setItem('fb_me', ui.spWho);
-      document.querySelectorAll('[data-act="sp-who"]').forEach((b) => b.setAttribute('aria-pressed', b === t));
-      document.querySelectorAll('.pot').forEach((p, i) => p.classList.toggle('me', POTS()[i][0] === ui.spWho)); return;
-    case 'sp-cur': ui.spCur = ui.spCur === 'USD' ? 'UZS' : 'USD'; t.textContent = ui.spCur === 'USD' ? '$' : 'сум'; return;
-    case 'sp-del': {
-      const id = t.closest('[data-spend]').dataset.spend;
-      if (!confirmTwice(t, 'Удалить?')) return;
-      const m = state.months[k]; m.spends = m.spends.filter((x) => x.id !== id);
-      state.deleted.push(id); save(); return renderView();
-    }
     case 'display': state.settings.display = t.dataset.v; save(); return renderView();
     case 'export': return exportFile();
-    case 'reset': if (confirmTwice(t, 'Заменить все данные?')) { state = seed(); save(); ui.tab = 'year'; ui.year = 2027; renderView(); } return;
+    case 'reset': if (confirmTwice(t, 'Заменить все данные?')) { state = seed(); save(); ui.tab = 'overview'; ui.year = 2027; renderView(); } return;
     case 'logout': store.client.auth.signOut().then(() => { localStorage.removeItem(LS_KEY); location.reload(); }); return;
   }
 });

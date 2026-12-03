@@ -49,7 +49,8 @@ async def main():
     await login(pg,'bad')
     check('неверный пароль → понятная ошибка', 'Неверный email или пароль' in await pg.locator('#login').inner_text())
     await login(pg,'good')
-    check('после входа открыт бюджет', await pg.locator('.month-head').count()==1)
+    check('после входа открыт обзор', await pg.locator('.hero').count()==1)
+    await pg.click('[data-tab="plan"]'); await pg.click('[data-goto="2027-01"]')
     check('пустой сервер → записан пример с листка', len(server['posts'])==1 and '2027-07' in server['posts'][0]['data']['months'])
     check('id = main, updated_by задан', server['posts'][0]['id']=='main' and server['posts'][0]['updated_by'])
     a=pg.locator('.row.inc [data-f="amount"]').first; await a.fill('25000000'); await a.press('Tab')
@@ -61,18 +62,20 @@ async def main():
     server['row']['data']['settings']['names']=['Руслан','Аня']
     ctx2,pg2,errs2=await newpage(b)
     await pg2.goto(C); await pg2.wait_for_timeout(2500); await login(pg2)
+    await pg2.click('[data-tab="plan"]'); await pg2.click('[data-goto="2027-01"]')
     check('второй телефон загрузил данные с сервера', num if False else 'Аня' in await pg2.locator('.row.inc select').first.inner_text())
     inc=await pg2.locator('.row.inc [data-f="amount"]').first.input_value()
     check('второй телефон видит 25 млн', inc.replace(' ','')=='25000000', inc)
     # сессия сохраняется после перезагрузки
     await pg2.reload(); await pg2.wait_for_timeout(2500)
-    check('после перезагрузки не просит войти', await pg2.locator('.month-head').count()==1)
+    check('после перезагрузки не просит войти', await pg2.locator('.hero').count()==1)
     await ctx2.close()
     # сбой сети при первой загрузке: нельзя затирать серверные данные
     ctx3,pg3,errs3=await newpage(b)
     server['fail_get']=True; n_before=len(server['posts'])
     await pg3.goto(C); await pg3.wait_for_timeout(2500); await login(pg3)
     check('при сбое показан статус ошибки', 'Нет связи' in await pg3.locator('#sync').inner_text())
+    await pg3.click('[data-tab="plan"]'); await pg3.click('[data-goto="2027-01"]')
     if await pg3.locator('.row.inc [data-f="amount"]').count():
         a=pg3.locator('.row.inc [data-f="amount"]').first; await a.fill('1'); await a.press('Tab'); await pg3.wait_for_timeout(1500)
     check('при сбое ничего не записано поверх сервера', len(server['posts'])==n_before, len(server['posts'])-n_before)
@@ -81,24 +84,6 @@ async def main():
     check('после восстановления подтянулись данные сервера', inc.replace(' ','')=='25000000', inc)
     check('сервер не затёрт', server['row']['data']['months']['2027-01']['incomes'][0]['amount']==25000000)
 
-    # ── одновременные траты с двух телефонов не теряются ──
-    ctxA,pa,_=await newpage(b); ctxB,pb,_=await newpage(b)
-    for pg_ in (pa,pb):
-        await pg_.goto(C); await pg_.wait_for_timeout(2000)
-        if await pg_.locator('#login').count(): await login(pg_)
-        await pg_.click('[data-tab="life"]'); await pg_.wait_for_timeout(200)
-    await pa.fill('#sp-amt','100000'); await pa.fill('#sp-note','A'); await pa.click('#spend-form button[type=submit]')
-    await pa.wait_for_timeout(1500)
-    await pb.fill('#sp-amt','50000'); await pb.fill('#sp-note','B'); await pb.click('#spend-form button[type=submit]')
-    await pb.wait_for_timeout(1500)
-    notes=sorted(x['note'] for x in server['row']['data']['months']['2027-01']['spends'])
-    check('траты A и B обе на сервере', notes==['A','B'], notes)
-    # удаление на B не воскрешается от A
-    d=pb.locator('.sp', has_text='A').locator('[data-act="sp-del"]'); await d.click(); await d.click(); await pb.wait_for_timeout(1500)
-    await pa.fill('#sp-amt','1'); await pa.fill('#sp-note','C'); await pa.click('#spend-form button[type=submit]'); await pa.wait_for_timeout(1500)
-    notes=sorted(x['note'] for x in server['row']['data']['months']['2027-01']['spends'])
-    check('удалённая трата не вернулась', notes==['B','C'], notes)
-    await ctxA.close(); await ctxB.close()
     # выход
     await pg3.click('[data-tab="settings"]'); await pg3.click('[data-act="logout"]'); await pg3.wait_for_timeout(2500)
     check('выход → экран входа', await pg3.locator('#login').count()==1)
