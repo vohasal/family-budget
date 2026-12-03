@@ -153,7 +153,11 @@ label input, .fields input { border-color: var(--line); color: var(--text); font
 .row:hover { background: color-mix(in srgb, var(--grid) 50%, transparent); }
 .row .name { flex: 1.6; font-weight: 500; }
 .row select { flex: 1; color: var(--muted); }
-.row .num { flex: 1; max-width: 140px; }
+.row .num { flex: 0 0 128px; min-width: 0; }
+.row .name { min-width: 90px; }
+.row select { min-width: 90px; }
+.row .mini { display: contents; }
+.row .mini span { display: none; }
 .row.exp { border-left: 3px solid var(--cat); border-radius: 0 8px 8px 0; }
 .row.sav .name { flex: 2; color: var(--text); }
 .row.cat .name { flex: 1; }
@@ -360,12 +364,19 @@ ul.plain small { margin-left: 4px; }
   /* строки превращаются в мини-карточки */
   .row { flex-wrap: wrap; padding: 8px; border-bottom: 1px solid var(--grid); border-radius: 0; }
   .row.exp { border-radius: 0; }
+  /* строка 1: название + удалить; строка 2: категория/чей + валюта; строка 3: суммы во всю ширину */
   .row .name { flex: 1 1 calc(100% - 44px); order: 0; }
   .row .del { order: 1; }
-  .row select { flex: 1 1 100%; order: 2; }
-  .row .num { flex: 1; max-width: none; order: 3; border-color: var(--line); }
-  .row .cur, .row [data-act="spread"] { order: 4; }
+  .row select { flex: 1 1 calc(100% - 110px); order: 2; min-width: 0; }
+  .row .cur, .row [data-act="spread"] { order: 3; }
+  .row .num { flex: 1 1 100%; min-width: 0; max-width: none; order: 5; border-color: var(--line); font-size: 18px; }
+  .row .mini { display: flex; flex-direction: column; gap: 2px; flex: 1 1 calc(50% - 4px); order: 5; min-width: 0; }
+  .row .mini span { display: block; font-size: 12px; color: var(--muted); padding-left: 2px; }
+  .row .mini .num { flex: none; width: 100%; }
   .row.sav select.name { flex: 1 1 calc(100% - 44px); }
+  .row.sav .num { flex: 1 1 0; min-width: 0; order: 2; }
+  .row.sav .cur { order: 3; }
+  .row.pi .num { flex: 1 1 0; min-width: 0; order: 2; }
   .row.cat .name { flex: 1; }
   .row.cat .del { order: 5; }
 
@@ -377,8 +388,8 @@ ul.plain small { margin-left: 4px; }
   .ledger .cum { display: none; }
   .goals { grid-template-columns: 1fr; }
   .tab { padding: 6px 2px; }
-  .goal-fields { grid-template-columns: 1fr 1fr; }
-  .goal-fields label:first-child { grid-column: 1 / -1; }
+  .goal-fields { grid-template-columns: 1fr; }
+  .goal-fields input, .calc input, .whatif input { font-size: 18px; }
 }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

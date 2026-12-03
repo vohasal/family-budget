@@ -318,8 +318,8 @@ function viewMonth() {
     return `<div class="row exp" data-list="expenses" data-id="${e.id}" style="--cat:${c?.color || '#5a6473'}">
       <input class="name" data-f="name" value="${esc(e.name)}" placeholder="Например, продукты" aria-label="Название">
       <select data-f="cat" aria-label="Категория">${catOpts(e.cat)}</select>
-      <input class="num" data-f="plan" inputmode="decimal" value="${fmtInput(e.plan)}" placeholder="0" aria-label="План">
-      <input class="num fact" data-f="fact" inputmode="decimal" value="${e.fact != null ? fmtInput(e.fact, true) : ''}" placeholder="факт" aria-label="Факт">
+      <label class="mini"><span>План</span><input class="num" data-f="plan" inputmode="decimal" value="${fmtInput(e.plan)}" placeholder="0" aria-label="План"></label>
+      <label class="mini"><span>Факт</span><input class="num fact" data-f="fact" inputmode="decimal" value="${e.fact != null ? fmtInput(e.fact, true) : ''}" placeholder="факт" aria-label="Факт"></label>
       ${curBtn(e.currency)}
       <button class="icon-btn" data-act="spread" title="Повторить в следующих месяцах года" aria-label="Повторить до конца года">⟳</button>
       ${delBtn}
