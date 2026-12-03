@@ -23,7 +23,8 @@ const fmtInput = (n, keepZero = false) => (n || (keepZero && n === 0)) ? Number(
 
 /* ───────── state ───────── */
 let state = null;
-const ui = { tab: 'month', month: nowKey(), year: new Date().getFullYear() };
+const ui = { tab: 'month', month: nowKey(), year: new Date().getFullYear(), spWho: localStorage.getItem('fb_me') || 'r0', spCur: 'UZS' };
+const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 const CAT_COLORS = ['#24388f', '#c2453b', '#2e7d4f', '#b7791f', '#6b46c1', '#0f7c8c', '#a23b72', '#5a6473', '#8a6d3b', '#3b6ea5'];
 
@@ -53,16 +54,23 @@ function seed() {
         ...e('Телефон', 'Техника', r[4]), ...e('Комп', 'Техника', r[5]), ...e('Деньги на жизнь', 'Жизнь', r[6]),
       ],
       savings: r[7] ? [{ id: uid(), goal: i === 6 ? gKz.id : gSave.id, amount: r[7] * M, currency: 'UZS' }] : [],
+      spends: [],
       note: i === 6 ? 'Остаток — на Казахстан' : '',
     };
   });
-  return { v: 1, settings: { names: ['Руслан', 'Она'], rate: 12500, display: 'UZS' }, categories: cats, goals: [gSave, gKz], months };
+  return { v: 1, settings: { names: ['Руслан', 'Она'], rate: 12500, display: 'UZS', lifeCat: cat('Жизнь'), lifeSplit: { r0: 25, r1: 25, both: 50 } }, categories: cats, goals: [gSave, gKz], months, deleted: [] };
 }
 
 function migrate(s) {
   if (!s || typeof s !== 'object') return seed();
   s.settings ||= { names: ['Руслан', 'Она'], rate: 12500, display: 'UZS' };
   s.categories ||= []; s.goals ||= []; s.months ||= {};
+  s.deleted ||= [];
+  s.settings.lifeSplit ||= { r0: 25, r1: 25, both: 50 };
+  if (!s.settings.lifeCat || !s.categories.some((c) => c.id === s.settings.lifeCat)) {
+    s.settings.lifeCat = (s.categories.find((c) => c.name === 'Жизнь') || s.categories[0] || {}).id || null;
+  }
+  Object.values(s.months).forEach((m) => { m.spends ||= []; });
   return s;
 }
 
@@ -87,7 +95,7 @@ function fmt(uzs, short = false) {
 
 function getMonth(k, create = false) {
   let m = state.months[k];
-  if (!m && create) m = state.months[k] = { incomes: [], expenses: [], savings: [], note: '' };
+  if (!m && create) m = state.months[k] = { incomes: [], expenses: [], savings: [], spends: [], note: '' };
   return m;
 }
 const expVal = (e) => toBase(e.fact != null ? e.fact : e.plan, e.currency);
@@ -140,6 +148,10 @@ async function pushRemote() {
     if (r === false) { store.pending = true; setSync('error'); store.timer = setTimeout(pushRemote, 5000); return; }
     if (r === true) { renderView(); toast('Загружены данные с сервера'); return; }
   }
+  const cur = await store.client.from('budget').select('data, updated_at').eq('id', 'main').maybeSingle();
+  if (!cur.error && cur.data && cur.data.updated_at !== store.lastRemote) {
+    state = mergeRemote(state, migrate(cur.data.data)); saveLocal(); safeRender();
+  }
   const updated_at = new Date().toISOString();
   const { error } = await store.client.from('budget').upsert({ id: 'main', data: state, updated_at, updated_by: store.clientId });
   if (error) { setSync('error', error.message); return; }
@@ -156,6 +168,19 @@ async function pullRemote(silent = false) {
   }
   setSync('ok');
   return true;
+}
+// траты двух телефонов не должны перетирать друг друга: объединяем по id, удалённые — по списку deleted
+function mergeRemote(local, remote) {
+  const del = new Set([...(local.deleted || []), ...(remote.deleted || [])]);
+  for (const [k, rm] of Object.entries(remote.months)) {
+    const lm = local.months[k];
+    if (!lm) { local.months[k] = rm; continue; }
+    const ids = new Set(lm.spends.map((x) => x.id));
+    for (const sp of rm.spends || []) if (!ids.has(sp.id)) lm.spends.push(sp);
+  }
+  for (const m of Object.values(local.months)) m.spends = (m.spends || []).filter((x) => !del.has(x.id));
+  local.deleted = [...del].slice(-1000);
+  return local;
 }
 function setSync(st, msg) {
   store.sync = st;
@@ -224,6 +249,7 @@ function renderLogin(err = '') {
 const TABS = [
   ['year', 'Год', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'],
   ['month', 'Месяц', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'],
+  ['life', 'Жизнь', '<path d="M3 7h15a3 3 0 0 1 3 3v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 7l12-4v4M16 14h1"/>'],
   ['goals', 'Цели', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'],
   ['settings', 'Настройки', '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'],
 ];
@@ -245,7 +271,7 @@ function renderApp() {
 function renderView() {
   document.querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false'));
   const v = $('#view'); if (!v) return;
-  v.innerHTML = ({ year: viewYear, month: viewMonth, goals: viewGoals, settings: viewSettings })[ui.tab]();
+  v.innerHTML = ({ year: viewYear, month: viewMonth, life: viewLife, goals: viewGoals, settings: viewSettings })[ui.tab]();
   if (ui.tab === 'month') updateMonthComputed();
 }
 
@@ -409,6 +435,86 @@ function updateMonthComputed() {
   }).join('') : '<p class="muted">Нет расходов.</p>';
 }
 
+/* ───────── life: личные и общие деньги на жизнь ───────── */
+const POTS = () => [['r0', state.settings.names[0]], ['r1', state.settings.names[1]], ['both', 'Общее']];
+function lifeData(k) {
+  const m = state.months[k]; if (!m) return null;
+  const total = m.expenses.filter((e) => e.cat === state.settings.lifeCat).reduce((s, e) => s + toBase(e.plan, e.currency), 0);
+  const split = state.settings.lifeSplit;
+  const pots = POTS().map(([id, name]) => {
+    const limit = total * (split[id] || 0) / 100;
+    const spent = m.spends.filter((x) => x.who === id).reduce((s, x) => s + toBase(x.amount, x.currency), 0);
+    return { id, name, limit, spent, left: limit - spent };
+  });
+  return { m, total, pots, spent: pots.reduce((s, p) => s + p.spent, 0) };
+}
+function daysLeft(k) {
+  if (k !== nowKey()) return null;
+  const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1;
+}
+function viewLife() {
+  const k = ui.month, L = lifeData(k);
+  const head = `<section class="month-head">
+      <button class="icon-btn" data-act="m-prev" aria-label="Предыдущий месяц">‹</button>
+      <h1 class="hand">${keyLabel(k)}</h1>
+      <button class="icon-btn" data-act="m-next" aria-label="Следующий месяц">›</button></section>`;
+  if (!L) return head + `<section class="sheet empty"><p>Месяц ещё не заполнен. Сначала задайте расходы во вкладке «Месяц».</p>
+    <button class="btn primary" data-tab="month">Открыть месяц</button></section>`;
+  const lifeCatName = state.categories.find((c) => c.id === state.settings.lifeCat)?.name || '—';
+  const dl = daysLeft(k);
+  const split = state.settings.lifeSplit, sum = (split.r0 || 0) + (split.r1 || 0) + (split.both || 0);
+  const pots = L.pots.map((p) => {
+    const pct = p.limit ? Math.min(100, (p.spent / p.limit) * 100) : (p.spent ? 100 : 0);
+    const over = p.left < 0;
+    return `<article class="pot ${p.id === ui.spWho ? 'me' : ''} ${over ? 'over' : ''}">
+      <h3 class="hand">${esc(p.name)}</h3>
+      <p class="pot-left"><b>${fmt(Math.abs(p.left))}</b> ${over ? 'перерасход' : 'осталось'}</p>
+      <div class="progress small"><span class="p-now" style="width:${pct}%"></span></div>
+      <p class="pot-sub">потрачено ${fmt(p.spent, true)} из ${fmt(p.limit, true)}${dl && !over && p.left > 0 ? ` · ${fmt(p.left / dl, true)} в день` : ''}</p>
+    </article>`;
+  }).join('');
+  const whoSeg = POTS().map(([id, n]) => `<button type="button" data-act="sp-who" data-v="${id}" aria-pressed="${ui.spWho === id}">${esc(n)}</button>`).join('');
+  const defDate = todayISO().startsWith(k) ? todayISO() : `${k}-01`;
+  const sorted = [...L.m.spends].sort((a, b) => (b.date + b.ts).localeCompare(a.date + a.ts));
+  let lastDate = '';
+  const list = sorted.map((x) => {
+    const pot = POTS().find(([id]) => id === x.who);
+    const dh = x.date !== lastDate ? `<div class="sp-date">${new Date(x.date + 'T00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' })}</div>` : '';
+    lastDate = x.date;
+    return `${dh}<div class="sp" data-spend="${x.id}">
+      <span class="chip chip-${x.who}">${esc(pot ? pot[1] : '?')}</span>
+      <span class="sp-note">${esc(x.note) || '<span class="muted">без описания</span>'}</span>
+      <b>${fmt(toBase(x.amount, x.currency))}</b>
+      <button class="icon-btn del" data-act="sp-del" aria-label="Удалить трату">×</button></div>`;
+  }).join('');
+  return head + `
+    <p class="life-total muted">На жизнь в этом месяце: <b>${fmt(L.total)}</b> — сумма расходов категории «${esc(lifeCatName)}» во вкладке «Месяц». Потрачено всего ${fmt(L.spent)}.</p>
+    ${L.total ? '' : '<p class="hint">Добавьте в «Месяц» расход с категорией «' + esc(lifeCatName) + '», чтобы появились лимиты.</p>'}
+    <section class="pots">${pots}</section>
+    <form id="spend-form" class="sheet spend-form">
+      <div class="sheet-head"><h2>Новая трата</h2></div>
+      <div class="seg who" role="group" aria-label="Чьи деньги">${whoSeg}</div>
+      <div class="sp-fields">
+        <span class="inline amt"><input id="sp-amt" class="num" inputmode="decimal" placeholder="Сумма" aria-label="Сумма" autocomplete="off">
+          <button type="button" class="cur" data-act="sp-cur">${ui.spCur === 'USD' ? '$' : 'сум'}</button></span>
+        <input id="sp-note" placeholder="На что: продукты, такси, кофе…" aria-label="Описание" autocomplete="off">
+        <input id="sp-date" type="date" value="${defDate}" min="${k}-01" max="${k}-31" aria-label="Дата">
+      </div>
+      <button class="btn primary" type="submit">Добавить трату</button>
+    </form>
+    <section class="sheet">
+      <div class="sheet-head"><h2>Траты</h2><b>${fmt(L.spent)}</b></div>
+      <div class="sp-list">${list || '<p class="muted">Пока ничего. Записывайте траты сразу — так видно, сколько осталось.</p>'}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-head"><h2>Как делим</h2></div>
+      <div class="fields three">
+        ${POTS().map(([id, n]) => `<label>${esc(n)}, %<input class="num" data-split="${id}" inputmode="numeric" value="${split[id] || 0}"></label>`).join('')}
+      </div>
+      <p class="hint ${sum !== 100 ? 'error' : ''}">${sum !== 100 ? `Сейчас в сумме ${sum}% — должно быть 100%.` : 'Доли действуют для всех месяцев. «Общее» — продукты, дом, совместные траты.'}</p>
+    </section>`;
+}
+
 /* ───────── goals ───────── */
 function viewGoals() {
   const now = nowKey();
@@ -492,6 +598,8 @@ function viewSettings() {
       <div>
         <section class="sheet">
           <div class="sheet-head"><h2>Категории расходов</h2></div>
+          <label class="life-cat">Какая категория — «деньги на жизнь»
+            <select data-set="lifeCat">${state.categories.map((c) => `<option value="${c.id}" ${c.id === s.lifeCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
           <div class="rows">${cats}</div>
           <button class="btn ghost" data-act="add-cat">+ Категория</button>
         </section>
@@ -510,10 +618,15 @@ const NUM_FIELDS = ['amount', 'plan', 'fact', 'target', 'initial'];
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.matches('[data-act="import"]')) return importFile(el.files[0]);
+  if (el.dataset.split) {
+    state.settings.lifeSplit[el.dataset.split] = Math.max(0, Math.min(100, Math.round(parseNum(el.value))));
+    save(); return renderView();
+  }
   if (el.matches('[data-note]')) { state.months[ui.month].note = el.value; return save(); }
   if (el.dataset.set) {
     const s = state.settings;
     if (el.dataset.set === 'rate') { s.rate = parseNum(el.value) || 1; el.value = fmtInput(s.rate); }
+    else if (el.dataset.set === 'lifeCat') s.lifeCat = el.value;
     else s.names[el.dataset.set === 'name0' ? 0 : 1] = el.value.trim() || (el.dataset.set === 'name0' ? 'Руслан' : 'Она');
     return save();
   }
@@ -528,6 +641,16 @@ document.addEventListener('change', (e) => {
   save();
   if (ui.tab === 'month') updateMonthComputed();
   else if (listName === 'goals' && f !== 'name') renderView();
+});
+
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'spend-form') return;
+  e.preventDefault();
+  const amount = parseNum($('#sp-amt').value);
+  if (amount <= 0) { $('#sp-amt').focus(); return toast('Введите сумму'); }
+  const m = getMonth(ui.month, true);
+  m.spends.push({ id: uid(), who: ui.spWho, amount, currency: ui.spCur, note: $('#sp-note').value.trim(), date: $('#sp-date').value || `${ui.month}-01`, ts: Date.now() });
+  save(); renderView(); toast('Трата записана');
 });
 
 document.addEventListener('click', (e) => {
@@ -547,7 +670,7 @@ document.addEventListener('click', (e) => {
       const src = state.months[shiftKey(k, -1)];
       const clone = JSON.parse(JSON.stringify(src));
       ['incomes', 'expenses', 'savings'].forEach((l) => clone[l].forEach((x) => { x.id = uid(); if (l === 'expenses') x.fact = null; }));
-      clone.note = ''; state.months[k] = clone; save(); toast('Скопировано, факт очищен'); return renderView();
+      clone.note = ''; clone.spends = []; state.months[k] = clone; save(); toast('Скопировано, факт очищен'); return renderView();
     }
     case 'clear-month':
       if (confirmTwice(t, 'Точно очистить?')) { delete state.months[k]; save(); renderView(); }
@@ -593,6 +716,16 @@ document.addEventListener('click', (e) => {
     case 'add-cat':
       state.categories.push({ id: uid(), name: 'Новая категория', color: CAT_COLORS[state.categories.length % CAT_COLORS.length] });
       save(); return renderView();
+    case 'sp-who': ui.spWho = t.dataset.v; localStorage.setItem('fb_me', ui.spWho);
+      document.querySelectorAll('[data-act="sp-who"]').forEach((b) => b.setAttribute('aria-pressed', b === t));
+      document.querySelectorAll('.pot').forEach((p, i) => p.classList.toggle('me', POTS()[i][0] === ui.spWho)); return;
+    case 'sp-cur': ui.spCur = ui.spCur === 'USD' ? 'UZS' : 'USD'; t.textContent = ui.spCur === 'USD' ? '$' : 'сум'; return;
+    case 'sp-del': {
+      const id = t.closest('[data-spend]').dataset.spend;
+      if (!confirmTwice(t, 'Удалить?')) return;
+      const m = state.months[k]; m.spends = m.spends.filter((x) => x.id !== id);
+      state.deleted.push(id); save(); return renderView();
+    }
     case 'display': state.settings.display = t.dataset.v; save(); return renderView();
     case 'export': return exportFile();
     case 'reset': if (confirmTwice(t, 'Заменить все данные?')) { state = seed(); save(); ui.tab = 'year'; ui.year = 2027; renderView(); } return;

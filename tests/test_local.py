@@ -21,12 +21,40 @@ async def main():
         sizes=await pg.eval_on_selector_all('#view input, #view select, #view textarea','els=>els.map(e=>parseFloat(getComputedStyle(e).fontSize))')
         check('все поля >=16px (без зума iOS)', min(sizes)>=16, min(sizes))
       # нет горизонтального скролла
-      for tab in ['month','year','goals','settings']:
+      for tab in ['month','year','life','goals','settings']:
         await pg.click(f'[data-tab="{tab}"]'); await pg.wait_for_timeout(150)
         ow=await pg.evaluate('document.documentElement.scrollWidth - window.innerWidth')
         check(f'нет горизонтального скролла: {tab}', ow<=0, ow)
       await pg.click('[data-tab="month"]')
       # итоги
+
+      # ── режим «Жизнь» ──
+      await pg.click('[data-tab="life"]'); await pg.wait_for_timeout(150)
+      pots=await pg.locator('.pot .pot-left b').all_inner_texts()
+      check('лимиты 1.25/1.25/2.5 млн из 5 млн', [num(x) for x in pots]==[1_250_000,1_250_000,2_500_000], pots)
+      await pg.click('[data-act="sp-who"][data-v="r1"]')
+      await pg.fill('#sp-amt','200 000'); await pg.fill('#sp-note','Кофе'); await pg.click('#spend-form button[type=submit]'); await pg.wait_for_timeout(150)
+      pots=await pg.locator('.pot .pot-left b').all_inner_texts()
+      check('трата «Она» 200k → у неё осталось 1 050 000', num(pots[1])==1_050_000, pots)
+      check('у Руслана не изменилось', num(pots[0])==1_250_000)
+      check('выбор «кто я» запомнен', await pg.locator('[data-act="sp-who"][data-v="r1"]').get_attribute('aria-pressed')=='true')
+      await pg.fill('#sp-amt',''); await pg.click('#spend-form button[type=submit]')
+      check('пустая сумма не добавляется', await pg.locator('.sp').count()==1)
+      await pg.click('[data-act="sp-who"][data-v="both"]')
+      await pg.fill('#sp-amt','3000000'); await pg.fill('#sp-note','Продукты на месяц'); await pg.click('#spend-form button[type=submit]'); await pg.wait_for_timeout(150)
+      check('перерасход «Общее» подсвечен', await pg.locator('.pot.over').count()==1 and 'перерасход' in await pg.locator('.pot.over').inner_text())
+      d=pg.locator('.sp').first.locator('[data-act="sp-del"]'); await d.click(); await d.click(); await pg.wait_for_timeout(100)
+      check('удаление траты', await pg.locator('.sp').count()==1)
+      for k,v in [('r0','30'),('r1','30'),('both','30')]:
+        i=pg.locator(f'[data-split="{k}"]'); await i.fill(v); await i.press('Tab'); await pg.wait_for_timeout(80)
+      check('сумма долей ≠100% → предупреждение', '90%' in await pg.locator('#view').inner_text())
+      i=pg.locator('[data-split="both"]'); await i.fill('40'); await i.press('Tab'); await pg.wait_for_timeout(80)
+      pots=await pg.locator('.pot .pot-left b').all_inner_texts()
+      check('доли 30/30/40 применились', num(pots[0])==1_500_000 and num(pots[2])==2_000_000, pots)
+      await pg.reload(); await pg.wait_for_timeout(700); await pg.click('[data-tab="life"]')
+      check('трата сохранилась после перезагрузки', await pg.locator('.sp').count()==1 and 'Кофе' in await pg.locator('.sp-list').inner_text())
+      # следующий месяц копируется без трат
+      await pg.click('[data-tab="month"]')
       check('остаток янв = 6 млн', num(await pg.locator('#summary .hl b').inner_text())==6_000_000)
       # добавить расход
       await pg.click('[data-act="add"][data-list="expenses"]')
@@ -125,7 +153,7 @@ async def main():
       d=pg.locator('.row.cat').first.locator('[data-act="del"]'); await d.click(); await d.click()
       await pg.reload(); await pg.wait_for_timeout(700)
       # после перезагрузки: персистентность
-      check('после перезагрузки данные на месте (январь 2027 есть Продукты)', 'Продукты' in await pg.locator('.row.exp [data-f="name"]').evaluate_all('e=>e.map(x=>x.value).join()'))
+      check('после перезагрузки данные на месте', 'Продукты' in await pg.locator('.row.exp [data-f="name"]').evaluate_all('e=>e.map(x=>x.value).join()'))
       sel=await pg.locator('.row.exp').first.locator('select').evaluate('s=>s.options[s.selectedIndex].text')
       check('расход удалённой категории → «Без категории»', sel=='Без категории', sel)
       await pg.locator('.row.inc').first.locator('select').evaluate('s=>s.value="r1"')
