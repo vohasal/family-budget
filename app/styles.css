@@ -215,8 +215,7 @@ label input, .fields input { border-color: var(--line); color: var(--text); font
 .back { margin: 0 0 4px; font-size: 14px; }
 .hero { margin: 0 0 18px; }
 .hero p { margin: 0; max-width: 60ch; }
-.hero-num { font-size: clamp(56px, 12vw, 96px); line-height: 1; color: var(--ink); margin: 2px 0 8px !important;
-  background: linear-gradient(transparent 58%, var(--marker) 58%, var(--marker) 88%, transparent 88%); display: inline-block; padding: 0 .1em; }
+.hero-num { font-size: clamp(52px, 11vw, 88px); line-height: 1; color: var(--ink); margin: 2px 0 8px !important; }
 .ov-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; align-items: start; }
 .ov-goals { display: flex; flex-direction: column; gap: 14px; }
 .ov-goal p { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
